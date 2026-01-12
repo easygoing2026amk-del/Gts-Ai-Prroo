@@ -1,0 +1,428 @@
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { 
+  Send, 
+  Settings, 
+  Plus, 
+  Search, 
+  Image as ImageIcon, 
+  Mic, 
+  MicOff, 
+  Trash2, 
+  Copy, 
+  RefreshCw, 
+  Moon, 
+  Sun,
+  ChevronDown,
+  Info,
+  ExternalLink,
+  Zap,
+  Check,
+  X,
+  Menu,
+  MessageSquare,
+  Sparkles,
+  Layers
+} from 'lucide-react';
+import { motion, AnimatePresence } from 'framer-motion';
+
+// --- Configuration ---
+const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1';
+const APP_NAME = "GTS Family AI Pro";
+
+const App = () => {
+  // --- State ---
+  const [apiKey, setApiKey] = useState(() => localStorage.getItem('gts_pro_api_key') || '');
+  const [models, setModels] = useState([]);
+  const [selectedModel, setSelectedModel] = useState(null);
+  const [messages, setMessages] = useState([]);
+  const [input, setInput] = useState('');
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false); // Mobile-first: closed by default
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const [theme, setTheme] = useState(() => localStorage.getItem('gts_theme') || 'dark');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [isRecording, setIsRecording] = useState(false);
+  const [uploadedImage, setUploadedImage] = useState(null);
+  
+  const [params, setParams] = useState({
+    temperature: 0.7,
+    max_tokens: 2048,
+    top_p: 1,
+  });
+
+  const scrollRef = useRef(null);
+  const chatContainerRef = useRef(null);
+
+  // --- Initialization ---
+  useEffect(() => {
+    fetchModels();
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
+
+  useEffect(() => {
+    scrollRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages]);
+
+  const fetchModels = async () => {
+    try {
+      const response = await fetch(`${OPENROUTER_API_URL}/models`);
+      const data = await response.json();
+      const sorted = data.data.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+      setModels(sorted);
+      if (!selectedModel) {
+        setSelectedModel(sorted.find(m => m.id.includes('gpt-4o-mini')) || sorted[0]);
+      }
+    } catch (e) { console.error("Model fetch failed", e); }
+  };
+
+  // --- Handlers ---
+  const handleSendMessage = async (e) => {
+    if (e) e.preventDefault();
+    if (!input.trim() && !uploadedImage) return;
+    if (!apiKey) { setIsSettingsOpen(true); return; }
+
+    const userMsg = {
+      role: 'user',
+      content: uploadedImage ? [
+        { type: 'text', text: input },
+        { type: 'image_url', image_url: { url: uploadedImage } }
+      ] : input,
+      image: uploadedImage,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    };
+
+    setMessages(prev => [...prev, userMsg]);
+    setInput('');
+    setUploadedImage(null);
+    setIsLoading(true);
+
+    try {
+      const response = await fetch(`${OPENROUTER_API_URL}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': window.location.origin,
+          'X-Title': APP_NAME
+        },
+        body: JSON.stringify({
+          model: selectedModel.id,
+          messages: [...messages, userMsg].map(m => ({ role: m.role, content: m.content })),
+          ...params,
+          stream: true
+        })
+      });
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let assistantContent = '';
+      
+      setMessages(prev => [...prev, { role: 'assistant', content: '', timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }]);
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = decoder.decode(value);
+        const lines = chunk.split('\n').filter(l => l.trim() !== '');
+        for (const line of lines) {
+          if (line.includes('[DONE]')) continue;
+          try {
+            const json = JSON.parse(line.replace('data: ', ''));
+            const text = json.choices[0]?.delta?.content || '';
+            assistantContent += text;
+            setMessages(prev => {
+              const last = [...prev];
+              last[last.length - 1].content = assistantContent;
+              return last;
+            });
+          } catch (e) {}
+        }
+      }
+    } catch (err) {
+      setMessages(prev => [...prev, { role: 'assistant', content: "Connection Error. Check API key.", isError: true }]);
+    } finally { setIsLoading(false); }
+  };
+
+  const filteredModels = useMemo(() => {
+    return models.filter(m => 
+      m.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
+      m.id.toLowerCase().includes(searchQuery.toLowerCase())
+    );
+  }, [models, searchQuery]);
+
+  // --- Sub-Components ---
+  const ModelItem = ({ model }) => (
+    <button
+      onClick={() => { setSelectedModel(model); setIsSidebarOpen(false); }}
+      className={`w-full text-left p-4 rounded-2xl transition-all border ${
+        selectedModel?.id === model.id 
+        ? 'bg-blue-600 border-blue-500 text-white shadow-lg shadow-blue-500/20' 
+        : 'bg-zinc-50 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700'
+      }`}
+    >
+      <div className="flex justify-between items-center mb-1">
+        <span className="font-bold text-sm truncate pr-2">{model.name.split(':')[1] || model.name}</span>
+        {parseFloat(model.pricing.prompt) === 0 && (
+          <span className="text-[9px] font-black bg-green-500 text-white px-1.5 py-0.5 rounded-md">FREE</span>
+        )}
+      </div>
+      <div className="flex items-center gap-2 text-[10px] opacity-70 font-medium">
+        <span className="truncate">{model.id.split('/')[0]}</span>
+        <span>•</span>
+        <span>{Math.floor(model.context_length / 1024)}k ctx</span>
+      </div>
+    </button>
+  );
+
+  return (
+    <div className={`flex h-screen w-full bg-white dark:bg-[#050505] text-zinc-900 dark:text-zinc-100 overflow-hidden font-sans`}>
+      
+      {/* --- Sidebar / Mobile Drawer --- */}
+      <AnimatePresence>
+        {isSidebarOpen && (
+          <>
+            <motion.div 
+              initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+              onClick={() => setIsSidebarOpen(false)}
+              className="fixed inset-0 bg-black/60 backdrop-blur-sm z-40 lg:hidden"
+            />
+            <motion.aside 
+              initial={{ x: '-100%' }} animate={{ x: 0 }} exit={{ x: '-100%' }}
+              transition={{ type: 'spring', damping: 25, stiffness: 200 }}
+              className="fixed inset-y-0 left-0 w-[85%] max-w-[340px] bg-white dark:bg-[#0a0a0a] z-50 border-r border-zinc-200 dark:border-zinc-800 flex flex-col lg:relative lg:translate-x-0 lg:w-[320px] lg:flex"
+            >
+              <div className="p-5 flex items-center justify-between border-b border-zinc-100 dark:border-zinc-900">
+                <div className="flex items-center gap-2 font-black text-lg tracking-tighter">
+                  <div className="bg-blue-600 p-1.5 rounded-lg text-white"><Layers size={18}/></div>
+                  <span>GTS PRO</span>
+                </div>
+                <button onClick={() => { setMessages([]); setIsSidebarOpen(false); }} className="p-2 bg-zinc-100 dark:bg-zinc-800 rounded-xl"><Plus size={18}/></button>
+              </div>
+
+              <div className="p-4 flex flex-col gap-4 flex-1 overflow-hidden">
+                <div className="relative">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" size={16} />
+                  <input 
+                    placeholder="Search 600+ models..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="w-full bg-zinc-100 dark:bg-zinc-900 rounded-2xl py-3 pl-10 pr-4 text-sm outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div className="flex-1 overflow-y-auto space-y-2 pr-1 custom-scrollbar">
+                  {filteredModels.map(m => <ModelItem key={m.id} model={m} />)}
+                </div>
+              </div>
+
+              <div className="p-4 border-t border-zinc-100 dark:border-zinc-900 space-y-2">
+                <button onClick={() => setIsSettingsOpen(true)} className="flex items-center gap-3 w-full p-3 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-xl text-sm font-medium">
+                  <Settings size={18} className="text-zinc-500" /> Settings
+                </button>
+                <button onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} className="flex items-center gap-3 w-full p-3 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-xl text-sm font-medium">
+                  {theme === 'dark' ? <Sun size={18}/> : <Moon size={18}/>} 
+                  {theme === 'dark' ? 'Light Mode' : 'Dark Mode'}
+                </button>
+              </div>
+            </motion.aside>
+          </>
+        )}
+      </AnimatePresence>
+
+      {/* Desktop Sidebar (Permanent) */}
+      <aside className="hidden lg:flex flex-col w-[320px] bg-white dark:bg-[#0a0a0a] border-r border-zinc-200 dark:border-zinc-800">
+        {/* Same internal content as drawer */}
+        <div className="p-5 flex items-center justify-between border-b border-zinc-100 dark:border-zinc-900">
+          <div className="flex items-center gap-2 font-black text-lg tracking-tighter">
+            <div className="bg-blue-600 p-1.5 rounded-lg text-white"><Layers size={18}/></div>
+            <span>GTS PRO</span>
+          </div>
+          <button onClick={() => setMessages([])} className="p-2 bg-zinc-100 dark:bg-zinc-800 rounded-xl hover:bg-blue-600 hover:text-white transition-colors"><Plus size={18}/></button>
+        </div>
+        <div className="p-4 flex flex-col gap-4 flex-1 overflow-hidden">
+          <div className="relative">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" size={16} />
+            <input 
+              placeholder="Search 600+ models..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full bg-zinc-100 dark:bg-zinc-900 rounded-2xl py-3 pl-10 pr-4 text-sm outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </div>
+          <div className="flex-1 overflow-y-auto space-y-2 pr-1 custom-scrollbar">
+            {filteredModels.map(m => <ModelItem key={m.id} model={m} />)}
+          </div>
+        </div>
+        <div className="p-4 border-t border-zinc-100 dark:border-zinc-900 space-y-2">
+          <button onClick={() => setIsSettingsOpen(true)} className="flex items-center gap-3 w-full p-3 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-xl text-sm font-medium">
+            <Settings size={18} className="text-zinc-500" /> Settings
+          </button>
+        </div>
+      </aside>
+
+      {/* --- Main Area --- */}
+      <main className="flex-1 flex flex-col relative min-w-0">
+        
+        {/* Mobile Header */}
+        <header className="h-14 lg:h-16 flex items-center justify-between px-4 border-b border-zinc-200 dark:border-zinc-800 sticky top-0 bg-white/80 dark:bg-[#050505]/80 backdrop-blur-xl z-30">
+          <div className="flex items-center gap-3">
+            <button onClick={() => setIsSidebarOpen(true)} className="lg:hidden p-2 -ml-2 text-zinc-600 dark:text-zinc-400">
+              <Menu size={22} />
+            </button>
+            <div className="flex flex-col">
+              <h1 className="text-sm font-black tracking-tight lg:text-base">{APP_NAME}</h1>
+              <div className="flex items-center gap-1.5">
+                <div className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" />
+                <span className="text-[10px] font-bold text-zinc-500 truncate max-w-[120px]">
+                  {selectedModel?.name.split(':')[1] || selectedModel?.name || 'Loading...'}
+                </span>
+              </div>
+            </div>
+          </div>
+          <button onClick={() => setIsSettingsOpen(true)} className="p-2 bg-zinc-100 dark:bg-zinc-900 rounded-full lg:hidden">
+            <Settings size={18} />
+          </button>
+        </header>
+
+        {/* Chat Messages */}
+        <div ref={chatContainerRef} className="flex-1 overflow-y-auto p-4 lg:p-10 space-y-6 custom-scrollbar">
+          {messages.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center text-center px-6 gap-6">
+              <div className="w-20 h-20 bg-blue-600 rounded-3xl flex items-center justify-center text-white shadow-2xl shadow-blue-500/40">
+                <Sparkles size={40} />
+              </div>
+              <div className="space-y-2">
+                <h2 className="text-2xl lg:text-3xl font-black">Next-Gen Intelligence</h2>
+                <p className="text-zinc-500 max-w-sm text-sm lg:text-base">
+                  Choose from 600+ cutting-edge models. Upload images for vision or use voice to speak with AI.
+                </p>
+              </div>
+              <div className="flex flex-wrap justify-center gap-2">
+                {['Write code', 'Summarize', 'Analyze Image'].map(t => (
+                  <button key={t} onClick={() => setInput(t)} className="px-4 py-2 rounded-full border border-zinc-200 dark:border-zinc-800 text-xs font-bold hover:bg-zinc-100 dark:hover:bg-zinc-900">{t}</button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="max-w-4xl mx-auto space-y-6 pb-20">
+              {messages.map((msg, i) => (
+                <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} key={i} 
+                  className={`flex gap-3 lg:gap-5 ${msg.role === 'user' ? 'flex-row-reverse' : ''}`}
+                >
+                  <div className={`w-8 h-8 lg:w-10 lg:h-10 rounded-xl flex items-center justify-center shrink-0 font-black text-[10px] lg:text-xs shadow-sm ${
+                    msg.role === 'user' ? 'bg-zinc-100 dark:bg-zinc-800' : 'bg-blue-600 text-white'
+                  }`}>
+                    {msg.role === 'user' ? 'YOU' : 'GTS'}
+                  </div>
+                  <div className={`flex flex-col max-w-[88%] lg:max-w-[80%] gap-1.5 ${msg.role === 'user' ? 'items-end' : ''}`}>
+                    <div className={`rounded-2xl px-4 py-3 text-sm lg:text-base shadow-sm break-words overflow-hidden ${
+                      msg.role === 'user' ? 'bg-blue-600 text-white' : 'bg-zinc-50 dark:bg-zinc-900 border border-zinc-100 dark:border-zinc-800'
+                    }`}>
+                      {msg.image && <img src={msg.image} className="max-w-full rounded-xl mb-3 border border-white/20" alt="Vision" />}
+                      <div className="whitespace-pre-wrap leading-relaxed">
+                        {typeof msg.content === 'string' ? msg.content : msg.content[0].text}
+                      </div>
+                    </div>
+                    <span className="text-[9px] font-bold text-zinc-400 px-2">{msg.timestamp}</span>
+                  </div>
+                </motion.div>
+              ))}
+              <div ref={scrollRef} />
+            </div>
+          )}
+        </div>
+
+        {/* Input Bar */}
+        <div className="p-3 lg:p-6 bg-white dark:bg-[#050505] border-t border-zinc-100 dark:border-zinc-900 pb-safe">
+          <div className="max-w-4xl mx-auto relative">
+            {uploadedImage && (
+              <div className="absolute bottom-full mb-3 left-0 p-2 bg-zinc-900 border border-white/10 rounded-2xl shadow-2xl flex items-center gap-3">
+                <img src={uploadedImage} className="w-12 h-12 rounded-lg object-cover" />
+                <button onClick={() => setUploadedImage(null)} className="p-1 bg-white/10 rounded-full"><X size={14} /></button>
+              </div>
+            )}
+            
+            <div className="relative flex items-end gap-2 bg-zinc-100 dark:bg-zinc-900 rounded-[28px] p-2 pr-3 pl-4 focus-within:ring-2 ring-blue-500/30 transition-all border border-transparent dark:border-zinc-800">
+              <textarea 
+                rows="1"
+                placeholder="Message anything..."
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => { if(e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSendMessage(); }}}
+                className="w-full bg-transparent border-none resize-none py-3 text-sm lg:text-base outline-none max-h-40 overflow-y-auto"
+              />
+              <div className="flex items-center gap-1.5 pb-1">
+                <label className="p-2.5 text-zinc-500 hover:text-blue-500 cursor-pointer transition-colors">
+                  <input type="file" className="hidden" accept="image/*" onChange={(e) => {
+                    const f = e.target.files[0];
+                    if(f) { const r = new FileReader(); r.onload = () => setUploadedImage(r.result); r.readAsDataURL(f); }
+                  }} />
+                  <ImageIcon size={20} />
+                </label>
+                <button onClick={() => {
+                  if(!('webkitSpeechRecognition' in window)) return;
+                  const r = new window.webkitSpeechRecognition();
+                  r.onstart = () => setIsRecording(true);
+                  r.onend = () => setIsRecording(false);
+                  r.onresult = (e) => setInput(e.results[0][0].transcript);
+                  r.start();
+                }} className={`p-2.5 rounded-full ${isRecording ? 'text-red-500 bg-red-500/10' : 'text-zinc-500'}`}>
+                  {isRecording ? <MicOff size={20} /> : <Mic size={20} />}
+                </button>
+                <button onClick={handleSendMessage} disabled={isLoading || (!input.trim() && !uploadedImage)} className="p-2.5 bg-blue-600 text-white rounded-full disabled:opacity-30 shadow-lg shadow-blue-500/20">
+                  <Send size={20} />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      {/* Settings Modal */}
+      <AnimatePresence>
+        {isSettingsOpen && (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setIsSettingsOpen(false)} className="absolute inset-0 bg-black/80 backdrop-blur-md" />
+            <motion.div initial={{ scale: 0.9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.9, opacity: 0 }} className="relative w-full max-w-md bg-white dark:bg-[#0a0a0a] rounded-[32px] overflow-hidden border border-zinc-200 dark:border-zinc-800 shadow-2xl">
+              <div className="p-6 border-b border-zinc-100 dark:border-zinc-900 flex justify-between items-center">
+                <h3 className="text-xl font-black italic tracking-tighter uppercase">PRO CONFIG</h3>
+                <button onClick={() => setIsSettingsOpen(false)} className="p-2 bg-zinc-100 dark:bg-zinc-800 rounded-full"><X size={20}/></button>
+              </div>
+              <div className="p-6 space-y-6">
+                <div className="space-y-2">
+                  <label className="text-[10px] font-black uppercase text-zinc-500 tracking-widest">OpenRouter API Key</label>
+                  <input 
+                    type="password" placeholder="sk-or-..." 
+                    value={apiKey} 
+                    onChange={(e) => { setApiKey(e.target.value); localStorage.setItem('gts_pro_api_key', e.target.value); }}
+                    className="w-full bg-zinc-100 dark:bg-zinc-900 p-4 rounded-2xl text-sm outline-none border border-transparent focus:border-blue-500"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="p-4 bg-zinc-50 dark:bg-zinc-900 rounded-2xl">
+                    <span className="text-[10px] font-black uppercase text-zinc-400 block mb-1">Temp</span>
+                    <span className="text-lg font-black">{params.temperature}</span>
+                  </div>
+                  <div className="p-4 bg-zinc-50 dark:bg-zinc-900 rounded-2xl">
+                    <span className="text-[10px] font-black uppercase text-zinc-400 block mb-1">Max Tokens</span>
+                    <span className="text-lg font-black">{params.max_tokens}</span>
+                  </div>
+                </div>
+                <button onClick={() => setIsSettingsOpen(false)} className="w-full bg-blue-600 text-white p-4 rounded-2xl font-black text-sm shadow-xl shadow-blue-500/20">SAVE CHANGES</button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      <style dangerouslySetInnerHTML={{ __html: `
+        .pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+        .custom-scrollbar::-webkit-scrollbar { width: 4px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #333; border-radius: 10px; }
+        textarea { field-sizing: content; }
+      `}} />
+    </div>
+  );
+};
+
+export default App;
+
